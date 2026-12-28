@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#12161b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>DRONE-ESP · ESC control</title>
+<style>
+  :root {
+    --bg: #0f1216; --card: #181d24; --line: #2a313b; --text: #e6e9ee; --muted: #8b95a3;
+    --ok: #37b24d; --warn: #f59f00; --bad: #f03e3e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header {
+    position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    justify-content: space-between; background: #12161bf2; border-bottom: 1px solid var(--line); backdrop-filter: blur(6px);
+    padding: calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left));
+  }
+  .brand { font-weight: 700; letter-spacing: .5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: #2a313b; color: var(--muted); white-space: nowrap; }
+  .pill.ok { background: #1f3a26; color: #8ce99a; }
+  .pill.bad { background: #43191b; color: #ffa8a8; }
+  .pill.armed { background: var(--bad); color: #fff; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .6; } }
+  .actions { display: flex; gap: 8px; }
+  button {
+    font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 10px 18px; cursor: pointer;
+    color: #fff; background: #364152; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+  }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  #arm, #stop { min-height: 48px; min-width: 110px; font-size: 17px; }
+  #arm.is-armed { background: var(--warn); color: #111; }
+  #stop { background: var(--bad); }
+  main {
+    display: grid; gap: 16px; grid-template-columns: minmax(300px, 400px) 1fr; align-items: start;
+    padding: 16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0; }
+  h2 { margin: 0 0 12px; font-size: 15px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+
+  .ch { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+  #channels .ch:first-child { border-top: 0; }
+  .ch .name { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+  .ch .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .ch .val { font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; white-space: nowrap; }
+  .ch .val b { color: var(--text); font-size: 17px; }
+  .ch .ctl { grid-column: 1 / -1; display: grid; grid-template-columns: 44px 1fr 44px; gap: 10px; align-items: center; }
+  .ch .ctl button { height: 44px; padding: 0; font-size: 22px; line-height: 1; background: #2a313b; }
+  .ch.master { background: #1d232c; margin: 0 -16px 4px; padding: 10px 16px; border-radius: 10px; border: 0; }
+
+  input[type=range] {
+    --p: 0%;
+    -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: transparent; cursor: pointer;
+  }
+  input[type=range]:disabled { opacity: .4; cursor: not-allowed; }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 12px; border-radius: 6px; background: linear-gradient(to right, var(--c, #4dabf7) var(--p), #373a40 var(--p));
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 32px; height: 32px; margin-top: -10px; border-radius: 50%;
+    background: #f1f3f5; border: 4px solid var(--c, #4dabf7); box-shadow: 0 2px 6px #0008;
+  }
+  input[type=range]::-moz-range-track { height: 12px; border-radius: 6px; background: #373a40; }
+  input[type=range]::-moz-range-progress { height: 12px; border-radius: 6px; background: var(--c, #4dabf7); }
+  input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #f1f3f5; border: 4px solid var(--c, #4dabf7); }
+
+  .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+  table.conn { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 12px; }
+  table.conn th, table.conn td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); }
+  table.conn th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+  table.conn td b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; }
+  table.conn th small { display: block; font-size: 10px; font-weight: 400; text-transform: none; }
+  table.conn .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  table.conn .nc { color: var(--muted); font-size: 12px; }
+  .wire { display: inline-block; width: 16px; height: 6px; border-radius: 3px; margin-right: 5px; vertical-align: 2px; background: var(--w); outline: 1px solid #868e96; }
+  h3.sub { margin: 4px 0 8px; font-size: 13px; color: var(--text); }
+  #plug { width: 100%; max-width: 480px; height: auto; display: block; margin: 0 auto 10px; }
+  #plug text { font-family: system-ui, -apple-system, sans-serif; }
+  .diagram-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 10px; background: #12161b; }
+  .swipe { display: none; color: var(--muted); font-size: 12px; text-align: center; margin: 6px 0 0; }
+  #diagram { width: 100%; height: auto; display: block; }
+
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; padding-left: calc(10px + env(safe-area-inset-left)); padding-right: calc(10px + env(safe-area-inset-right)); gap: 12px; }
+  }
+  @media (max-width: 600px) {
+    header { padding-left: 12px; padding-right: 12px; }
+    .brand { width: 100%; justify-content: space-between; }
+    .actions { width: 100%; }
+    .actions button { flex: 1; min-height: 56px; font-size: 19px; }
+    .card { padding: 12px; }
+    .ch.master { margin: 0 -12px 4px; padding: 10px 12px; }
+    #diagram { min-width: 760px; }
+    .swipe { display: block; }
+    ol.notes { font-size: 13px; }
+  }
+  #diagram text { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: var(--c, #4dabf7); vertical-align: -1px; }
+  ol.notes { margin: 10px 0 0; padding-left: 20px; font-size: 14px; }
+  ol.notes li { margin: 5px 0; }
+  .warn { color: #ffd43b; }
+  .flow { stroke-dasharray: 6 6; animation: flow var(--speed, 1s) linear infinite; }
+  @keyframes flow { to { stroke-dashoffset: -12; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    DRONE-ESP
+    <span id="conn" class="pill">connecting…</span>
+    <span id="armState" class="pill">DISARMED</span>
+  </div>
+  <div class="actions">
+    <button id="arm" disabled>ARM</button>
+    <button id="stop">STOP</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Motor throttle</h2>
+    <div class="ch master" style="--c:#e9ecef">
+      <div class="name">All motors</div>
+      <div class="val" id="masterVal"><b>0%</b></div>
+      <div class="ctl">
+        <button data-step="-5" data-target="master" disabled aria-label="All motors -5%">−</button>
+        <input id="master" type="range" min="0" max="100" step="1" value="0" disabled>
+        <button data-step="5" data-target="master" disabled aria-label="All motors +5%">+</button>
+      </div>
+    </div>
+    <div id="channels"></div>
+    <p class="hint">
+      Disarmed means every ESC gets 1000&nbsp;µs (motor off). The ESP cuts all motors if this page
+      stops talking to it for <span id="fsMs">1000</span>&nbsp;ms. Space bar = STOP. <b class="warn">Props off while testing.</b>
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Wiring · NodeMCU ESP8266 ↔ SimonK 30A ESCs</h2>
+    <h3 class="sub">ESC 3-wire plug → ESP</h3>
+    <svg id="plug" viewBox="0 0 360 150" role="img" aria-label="ESC plug wiring">
+      <rect x="6" y="38" width="86" height="74" rx="8" fill="#1b1b1b" stroke="#495057"/>
+      <rect x="14" y="46" width="70" height="44" rx="3" fill="#e9ecef"/>
+      <text x="49" y="64" text-anchor="middle" font-size="10" font-weight="700" fill="#e03131">SIMONK30A</text>
+      <text x="49" y="78" text-anchor="middle" font-size="7" fill="#212529">LIPO 2-4S</text>
+      <text x="49" y="104" text-anchor="middle" font-size="8" fill="#868e96">ESC</text>
+      <path d="M92 65 H124" stroke="#f1f3f5" stroke-width="4"/>
+      <path d="M92 75 H124" stroke="#fa5252" stroke-width="4"/>
+      <path d="M92 85 H124" stroke="#868e96" stroke-width="6"/><path d="M92 85 H124" stroke="#111" stroke-width="4"/>
+      <rect x="124" y="56" width="26" height="38" rx="3" fill="#111" stroke="#495057"/>
+      <path d="M150 65 C180 65 180 30 205 30" fill="none" stroke="#f1f3f5" stroke-width="4"/>
+      <path d="M150 75 H205" fill="none" stroke="#fa5252" stroke-width="4"/>
+      <path d="M150 85 C180 85 180 120 205 120" fill="none" stroke="#868e96" stroke-width="6"/>
+      <path d="M150 85 C180 85 180 120 205 120" fill="none" stroke="#111" stroke-width="4"/>
+      <g font-size="12">
+        <rect x="208" y="16" width="146" height="28" rx="6" fill="#2a313b"/>
+        <text x="216" y="29" font-weight="700" fill="#fff">White → <tspan id="plugSig">D1/D2/D5/D6</tspan></text>
+        <text x="216" y="40" font-size="9" fill="#adb5bd">signal · one pin per ESC</text>
+        <rect x="208" y="61" width="146" height="28" rx="6" fill="#2a313b"/>
+        <text x="216" y="74" font-weight="700" fill="#ff8787">Red → VIN</text>
+        <text x="216" y="85" font-size="9" fill="#adb5bd">+5V · only on ESC 1</text>
+        <rect x="208" y="106" width="146" height="28" rx="6" fill="#2a313b"/>
+        <text x="216" y="119" font-weight="700" fill="#ced4da">Black → GND</text>
+        <text x="216" y="130" font-size="9" fill="#adb5bd">ground · every ESC</text>
+      </g>
+    </svg>
+    <table class="conn">
+      <thead><tr>
+        <th>ESC</th>
+        <th><span class="wire" style="--w:#f1f3f5"></span>White<small>signal</small></th>
+        <th><span class="wire" style="--w:#fa5252"></span>Red<small>+5V</small></th>
+        <th><span class="wire" style="--w:#111"></span>Black<small>GND</small></th>
+      </tr></thead>
+      <tbody id="connRows"></tbody>
+    </table>
+    <p class="hint" style="margin:0 0 12px">
+      Thick <b style="color:#ff8787">red</b> / <b>black</b> wires → battery + / − (LiPo 2–4S).
+      <b>A B C</b> pads → the 3 motor wires (swap any two to reverse).
+    </p>
+    <h3 class="sub">Full wiring</h3>
+    <div class="diagram-wrap">
+      <svg id="diagram" viewBox="0 0 960 700" role="img" aria-label="Wiring diagram"></svg>
+    </div>
+    <p class="swipe">← swipe the diagram to see the ESCs and motors →</p>
+    <div class="legend">
+      <span style="--c:#f1f3f5">white wire = signal</span>
+      <span style="--c:#495057">black wire = GND</span>
+      <span style="--c:#fa5252">red wire = +5V (ESC 1 only)</span>
+      <span style="--c:#f59f00">boot pin, do not use</span>
+      <span style="--c:#7048e8">serial / flash, do not use</span>
+    </div>
+    <ol class="notes">
+      <li>Plug each ESC's <b>white</b> signal wire into the pin shown in the table above.</li>
+      <li>Connect the <b>GND</b> wire of every ESC to an ESP <b>GND</b> pin. Without a shared ground the ESCs won't read the signal.</li>
+      <li>Connect the <b>red +5V (BEC)</b> wire from <b>ESC 1 only</b> to <b>VIN</b>. Tape off the red wires on the other ESCs.
+        <span class="warn">Unplug that red wire while the ESP is on USB.</span></li>
+      <li>Connect the thick red/black ESC leads to the battery through a power distribution board (PDB).
+        <span class="warn">SimonK 30A is usually rated LiPo 2–4S (NiMH 5–12 <i>cells</i>). Check your ESC label and never use 5–12S LiPo.</span></li>
+      <li>Connect the 3 motor wires in any order. Swap any two to reverse the spin direction.</li>
+      <li>Don't use D3, D4 or D8: they toggle at boot and would twitch the motors. TX/RX and SD pins are also taken.</li>
+    </ol>
+  </section>
+</main>
+
+<script>
+(() => {
+  const COLORS = ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#da77f2', '#ff922b'];
+  const DEMO = location.protocol === 'file:' || new URLSearchParams(location.search).has('demo');
+  const $ = (s) => document.querySelector(s);
+
+  let state = null;
+  let lastOk = 0;
+  let inflight = false;
+  const pending = new Map();      // channel ("0".."n" | "all") -> us
+  const touchedAt = new Map();    // slider id -> last user input time
+  const motorAngle = [];
+  let built = false;
+
+  // ---------- API ----------
+  const demoState = {
+    armed: false, reason: 'demo mode', minUs: 1000, maxUs: 2000, failsafeMs: 1000, clients: 1,
+    channels: [{label: 'D1', gpio: 5, us: 1000}, {label: 'D2', gpio: 4, us: 1000},
+               {label: 'D5', gpio: 14, us: 1000}, {label: 'D6', gpio: 12, us: 1000}],
+  };
+  function demoApi(path) {
+    const url = new URL(path, 'http://x');
+    const q = url.searchParams;
+    const s = demoState;
+    if (url.pathname === '/api/arm') {
+      s.armed = q.get('on') === '1'; s.reason = s.armed ? '' : 'user';
+      s.channels.forEach((c) => (c.us = s.minUs));
+    } else if (url.pathname === '/api/stop') {
+      s.armed = false; s.reason = 'stop button'; s.channels.forEach((c) => (c.us = s.minUs));
+    } else if (url.pathname === '/api/set') {
+      if (!s.armed) throw new Error('Disarmed: arm first');
+      const us = Math.min(s.maxUs, Math.max(s.minUs, +q.get('us')));
+      const ch = q.get('ch');
+      s.channels.forEach((c, i) => { if (ch === 'all' || +ch === i) c.us = us; });
+    }
+    return Promise.resolve(JSON.parse(JSON.stringify(s)));
+  }
+
+  async function api(path) {
+    if (DEMO) return demoApi(path);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 900);
+    try {
+      const r = await fetch(path, {cache: 'no-store', signal: ctrl.signal});
+      if (!r.ok) throw new Error(await r.text());
+      return await r.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function tick() {
+    if (inflight) return;
+    let path = null;
+    if (pending.size) {
+      const [ch, us] = pending.entries().next().value;
+      pending.delete(ch);
+      path = `/api/set?ch=${ch}&us=${us}`;
+    } else if (Date.now() - lastOk > 250) {
+      path = '/api/state';
+    }
+    if (!path) return;
+    inflight = true;
+    try {
+      render(await api(path));
+      lastOk = Date.now();
+      setConn(true);
+    } catch (e) {
+      setConn(false, e.name === 'AbortError' ? 'no response' : e.message);
+    } finally {
+      inflight = false;
+    }
+  }
+  setInterval(tick, 40);
+
+  async function command(path) {
+    pending.clear();
+    if (state) resetSliders();
+    try { render(await api(path)); lastOk = Date.now(); setConn(true); }
+    catch (e) { setConn(false, e.message); }
+  }
+
+  // ---------- helpers ----------
+  const pctOf = (us) => state ? Math.round((us - state.minUs) / (state.maxUs - state.minUs) * 100) : 0;
+  const usOf = (pct) => Math.round(state.minUs + (state.maxUs - state.minUs) * pct / 100);
+  const recentlyTouched = (id) => Date.now() - (touchedAt.get(id) || 0) < 700;
+
+  function setConn(ok, msg) {
+    const el = $('#conn');
+    if (DEMO) { el.textContent = 'DEMO (not connected to ESP)'; el.className = 'pill'; return; }
+    el.textContent = ok ? `connected · ${state ? state.clients : '?'} device(s)` : `offline · ${msg || ''}`;
+    el.className = 'pill ' + (ok ? 'ok' : 'bad');
+  }
+
+  // ---------- controls ----------
+  function showSlider(id, pct) {
+    const slider = $('#' + id);
+    slider.value = pct;
+    slider.style.setProperty('--p', pct + '%');
+    const valEl = id === 'master' ? $('#masterVal') : $('#val' + id.slice(1));
+    valEl.innerHTML = `<b>${pct}%</b> · ${usOf(pct)} µs`;
+  }
+
+  function resetSliders() {
+    touchedAt.clear();
+    showSlider('master', 0);
+    state.channels.forEach((_, i) => showSlider(`s${i}`, 0));
+  }
+
+  function userSet(id, pct) {
+    if (!state || !state.armed) return;
+    pct = Math.max(0, Math.min(100, Math.round(pct)));
+    touchedAt.set(id, Date.now());
+    showSlider(id, pct);
+    if (id === 'master') {
+      pending.clear();
+      pending.set('all', usOf(pct));
+      state.channels.forEach((_, i) => { touchedAt.set(`s${i}`, Date.now()); showSlider(`s${i}`, pct); });
+    } else {
+      pending.delete('all');
+      pending.set(id.slice(1), usOf(pct));
+    }
+  }
+
+  function buildControls() {
+    const wrap = $('#channels');
+    wrap.innerHTML = '';
+    state.channels.forEach((c, i) => {
+      const color = COLORS[i % COLORS.length];
+      const row = document.createElement('div');
+      row.className = 'ch';
+      row.style.setProperty('--c', color);
+      row.innerHTML = `
+        <div class="name"><span class="dot" style="background:${color}"></span>
+          Motor ${i + 1} <span class="pill">${c.label} · GPIO${c.gpio}</span></div>
+        <div class="val" id="val${i}"></div>
+        <div class="ctl">
+          <button data-step="-5" data-target="s${i}" aria-label="Motor ${i + 1} -5%">−</button>
+          <input id="s${i}" type="range" min="0" max="100" step="1" value="0">
+          <button data-step="5" data-target="s${i}" aria-label="Motor ${i + 1} +5%">+</button>
+        </div>`;
+      wrap.appendChild(row);
+    });
+
+    $('#connRows').innerHTML = state.channels.map((c, i) => `
+      <tr>
+        <td><span class="dot" style="background:${COLORS[i % COLORS.length]}"></span>ESC ${i + 1}</td>
+        <td><b>${c.label}</b></td>
+        <td>${i === 0 ? '<b style="color:#ff8787">VIN</b>' : '<span class="nc">not connected</span>'}</td>
+        <td><b>GND</b></td>
+      </tr>`).join('');
+    $('#plugSig').textContent = state.channels.map((c) => c.label).join('/');
+    $('#fsMs').textContent = state.failsafeMs;
+    resetSliders();
+  }
+
+  document.addEventListener('input', (e) => {
+    if (e.target.matches('input[type=range]')) userSet(e.target.id, +e.target.value);
+  });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-step]');
+    if (b) userSet(b.dataset.target, +$('#' + b.dataset.target).value + +b.dataset.step);
+  });
+
+  $('#arm').addEventListener('click', () => {
+    if (state && state.armed) return command('/api/arm?on=0');
+    if (confirm('Arm motors?\n\nPROPELLERS OFF and the drone secured. Motors will respond to the sliders.')) {
+      command('/api/arm?on=1');
+    }
+  });
+  $('#stop').addEventListener('click', () => command('/api/stop'));
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); command('/api/stop'); }
+  });
+
+  function render(s) {
+    const first = !state || state.channels.length !== s.channels.length;
+    state = s;
+    if (first) { buildControls(); buildDiagram(); }
+
+    const armBtn = $('#arm');
+    armBtn.disabled = false;
+    armBtn.textContent = s.armed ? 'DISARM' : 'ARM';
+    armBtn.classList.toggle('is-armed', s.armed);
+    const armState = $('#armState');
+    armState.textContent = s.armed ? 'ARMED' : `DISARMED${s.reason ? ' · ' + s.reason : ''}`;
+    armState.className = 'pill' + (s.armed ? ' armed' : '');
+
+    document.querySelectorAll('.ch input, .ch button').forEach((c) => (c.disabled = !s.armed));
+    if (!s.armed) {
+      resetSliders();
+    } else {
+      const pcts = s.channels.map((c) => pctOf(c.us));
+      s.channels.forEach((c, i) => {
+        if (!recentlyTouched(`s${i}`) && !pending.has(String(i)) && !pending.has('all')) showSlider(`s${i}`, pcts[i]);
+      });
+      if (!recentlyTouched('master') && pcts.every((p) => p === pcts[0])) showSlider('master', pcts[0]);
+    }
+    updateDiagram();
+  }
+
+  // ---------- wiring diagram ----------
+  const NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, parent, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+
+  // NodeMCU v3 / LoLin pinout, antenna up, USB down.
+  const LEFT = [
+    ['A0', 'ADC0', 'other', 'Analog input'], ['RSV', '', 'other', 'Reserved'], ['RSV', '', 'other', 'Reserved'],
+    ['SD3', 'GPIO10', 'flash', 'Flash memory, do not use'], ['SD2', 'GPIO9', 'flash', 'Flash memory, do not use'],
+    ['SD1', '', 'flash', 'Flash memory'], ['CMD', '', 'flash', 'Flash memory'], ['SD0', '', 'flash', 'Flash memory'],
+    ['CLK', '', 'flash', 'Flash memory'], ['GND', '', 'gnd', 'Ground'], ['3V3', '', 'pwr', '3.3 V out'],
+    ['EN', '', 'other', 'Chip enable'], ['RST', '', 'other', 'Reset'], ['GND', '', 'gnd', 'Ground'],
+    ['VIN', '5V', 'vin', '5 V input: connect BEC +5V from ESC 1'],
+  ];
+  const RIGHT = [
+    ['D0', 'GPIO16', 'free', 'Free (no interrupts)'], ['D1', 'GPIO5', 'free', 'Free, safe'], ['D2', 'GPIO4', 'free', 'Free, safe'],
+    ['D3', 'GPIO0', 'boot', 'Boot pin (flash mode), do not use for ESC'],
+    ['D4', 'GPIO2', 'boot', 'Boot pin + onboard LED, do not use for ESC'],
+    ['3V3', '', 'pwr', '3.3 V out'], ['GND', '', 'gnd', 'Ground'],
+    ['D5', 'GPIO14', 'free', 'Free, safe'], ['D6', 'GPIO12', 'free', 'Free, safe'], ['D7', 'GPIO13', 'free', 'Free, safe'],
+    ['D8', 'GPIO15', 'boot', 'Boot pin (must be LOW at boot), do not use'],
+    ['RX', 'GPIO3', 'serial', 'USB serial RX'], ['TX', 'GPIO1', 'serial', 'USB serial TX'],
+    ['GND', '', 'gnd', 'Ground: common ESC ground'], ['3V3', '', 'pwr', '3.3 V out'],
+  ];
+  const PIN_FILL = {free: '#adb5bd', boot: '#f59f00', serial: '#7048e8', flash: '#7048e8', gnd: '#495057',
+                    pwr: '#e8590c', vin: '#fa5252', other: '#868e96'};
+
+  const B = {x: 80, y: 40, w: 200, h: 570};
+  const pinY = (i) => B.y + 60 + i * 33;
+  const LPX = B.x + 12, RPX = B.x + B.w - 12;
+  const E = {x: 590, w: 175, h: 110};
+  const escY = (i, n) => 40 + i * Math.min(150, 540 / n);
+  const MOTOR_X = 880;
+  const GND_PIN = 13;   // right-side GND near TX
+  const VIN_PIN = 14;   // left side
+
+  let dyn = [];
+
+  function buildDiagram() {
+    const svg = $('#diagram');
+    svg.innerHTML = '';
+    const n = state.channels.length;
+    const used = new Map(state.channels.map((c, i) => [c.label, i]));
+    const wires = el('g', {}, svg);
+    const top = el('g', {}, svg);
+    dyn = [];
+
+    // Board
+    el('rect', {x: B.x, y: B.y, width: B.w, height: B.h, rx: 10, fill: '#1c3d5a', stroke: '#2f5f88', 'stroke-width': 2}, top);
+    el('path', {d: `M${B.x + 120} ${B.y + 22} h10 v-12 h10 v12 h10 v-12 h10 v12 h10`, fill: 'none', stroke: '#ced4da', 'stroke-width': 2}, top);
+    el('rect', {x: B.x + 55, y: B.y + 40, width: 90, height: 150, rx: 4, fill: '#adb5bd', stroke: '#dee2e6'}, top);
+    el('text', {x: B.x + 100, y: B.y + 105, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 700, fill: '#212529'}, top, 'ESP-12E');
+    el('text', {x: B.x + 100, y: B.y + 123, 'text-anchor': 'middle', 'font-size': 10, fill: '#343a40'}, top, 'ESP8266EX');
+    el('text', {x: B.x + 100, y: B.y + 330, 'text-anchor': 'middle', 'font-size': 12, fill: '#a5d8ff', 'font-weight': 700}, top, 'NodeMCU v3');
+    el('rect', {x: B.x + 80, y: B.y + 245, width: 40, height: 40, rx: 3, fill: '#212529'}, top);
+    el('text', {x: B.x + 100, y: B.y + 269, 'text-anchor': 'middle', 'font-size': 8, fill: '#adb5bd'}, top, 'CH340');
+    el('rect', {x: B.x + 78, y: B.y + B.h - 8, width: 44, height: 22, rx: 3, fill: '#868e96', stroke: '#ced4da'}, top);
+    el('text', {x: B.x + 100, y: B.y + B.h + 30, 'text-anchor': 'middle', 'font-size': 10, fill: '#868e96'}, top, 'USB');
+
+    const drawPin = (side, [name, gpio, kind, desc], i) => {
+      const cx = side === 'L' ? LPX : RPX, cy = pinY(i);
+      const mi = side === 'R' ? used.get(name) : undefined;
+      const active = mi !== undefined || (side === 'R' && i === GND_PIN) || (side === 'L' && i === VIN_PIN);
+      const fill = mi !== undefined ? COLORS[mi % COLORS.length] : PIN_FILL[kind];
+      const g = el('g', {}, top);
+      el('title', {}, g, `${name}${gpio ? ' (' + gpio + ')' : ''}: ${mi !== undefined ? 'Motor ' + (mi + 1) + ' ESC signal' : desc}`);
+      el('circle', {cx, cy, r: active ? 7 : 5.5, fill, stroke: active ? '#fff' : '#0b1a26', 'stroke-width': active ? 2 : 1.5}, g);
+      el('text', {x: side === 'L' ? cx + 12 : cx - 12, y: cy + 4, 'text-anchor': side === 'L' ? 'start' : 'end',
+        'font-size': 12, 'font-weight': active ? 700 : 400, fill: active ? '#fff' : '#a5b4c3'}, g, name);
+      if (side === 'R' && gpio) {
+        el('text', {x: B.x + B.w + 6, y: cy - 5, 'font-size': 9, fill: mi !== undefined ? fill : '#5c6773'}, g, gpio);
+      }
+    };
+    LEFT.forEach((p, i) => drawPin('L', p, i));
+    RIGHT.forEach((p, i) => drawPin('R', p, i));
+
+    // Signal lanes: upward wires first, then downward wires from the bottom up, so they never cross.
+    const routes = state.channels.map((c, i) => {
+      const pi = RIGHT.findIndex((p) => p[0] === c.label);
+      return {i, py: pinY(pi), sy: escY(i, n) + 28};
+    });
+    const up = routes.filter((r) => r.sy <= r.py).sort((a, b) => a.py - b.py);
+    const down = routes.filter((r) => r.sy > r.py).sort((a, b) => b.py - a.py);
+    const LANE0 = 330;
+    [...up, ...down].forEach((r, k) => (r.lane = LANE0 + k * 20));
+    const gndLane = LANE0 + n * 20 + 12;
+    const vLane = gndLane + 20;
+    const BUS_NEG = 525, BUS_POS = 545;
+
+    // Battery bus + LiPo
+    const busTop = escY(0, n) + 86;
+    el('line', {x1: BUS_POS, y1: busTop, x2: BUS_POS, y2: 640, stroke: '#c92a2a', 'stroke-width': 6, 'stroke-linecap': 'round'}, wires);
+    el('line', {x1: BUS_NEG, y1: busTop + 12, x2: BUS_NEG, y2: 640, stroke: '#343a40', 'stroke-width': 6, 'stroke-linecap': 'round'}, wires);
+    el('rect', {x: 470, y: 636, width: 140, height: 48, rx: 6, fill: '#2b8a3e', stroke: '#8ce99a'}, top);
+    el('text', {x: 540, y: 656, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 700, fill: '#fff'}, top, 'LiPo 2–4S');
+    el('text', {x: 540, y: 673, 'text-anchor': 'middle', 'font-size': 9, fill: '#d3f9d8'}, top, 'via PDB / XT60');
+
+    // GND: board pin -> common lane
+    const gY = pinY(GND_PIN);
+    const gndYs = routes.map((r) => r.sy + 20);
+    el('path', {d: `M${B.x + B.w} ${gY} H${gndLane} M${gndLane} ${Math.min(...gndYs, gY)} V${Math.max(...gndYs, gY)}`,
+      fill: 'none', stroke: '#495057', 'stroke-width': 3}, wires);
+    el('text', {x: B.x + B.w + 6, y: gY + 16, 'font-size': 9, fill: '#868e96'}, wires, 'common GND');
+
+    // +5V BEC from ESC 1 -> VIN
+    const vY = pinY(VIN_PIN);
+    el('path', {d: `M${E.x} ${escY(0, n) + 68} H${vLane} V655 H40 V${vY} H${LPX}`, fill: 'none', stroke: '#fa5252', 'stroke-width': 3}, wires);
+    el('text', {x: 46, y: 648, 'font-size': 10, fill: '#ff8787'}, wires, '+5V BEC (ESC 1 only) → VIN');
+
+    routes.forEach((r) => {
+      const {i} = r;
+      const color = COLORS[i % COLORS.length];
+      const ey = escY(i, n), cy = ey + 55;
+
+      // Signal: white wire with a motor-colored halo so the four runs stay distinguishable
+      const sigPath = `M${B.x + B.w} ${r.py} H${r.lane} V${r.sy} H${E.x}`;
+      el('path', {d: sigPath, fill: 'none', stroke: color, 'stroke-width': 7, opacity: .45, 'stroke-linejoin': 'round'}, wires);
+      const sig = el('path', {d: sigPath, fill: 'none', stroke: '#f8f9fa', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}, wires);
+
+      // Black GND wire to the common lane
+      el('path', {d: `M${E.x} ${r.sy + 20} H${gndLane}`, stroke: '#495057', 'stroke-width': 3}, wires);
+      el('circle', {cx: gndLane, cy: r.sy + 20, r: 4, fill: '#495057'}, wires);
+
+      // +5V: only ESC 1 is wired, others are cut
+      if (i > 0) {
+        el('path', {d: `M${E.x} ${ey + 68} h-14`, stroke: '#fa5252', 'stroke-width': 3, opacity: .5}, wires);
+        el('text', {x: E.x - 22, y: ey + 72, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 700, fill: '#ff6b6b'}, wires, '✕');
+      }
+
+      // Battery leads
+      el('path', {d: `M${E.x} ${ey + 86} H${BUS_POS}`, stroke: '#c92a2a', 'stroke-width': 5}, wires);
+      el('path', {d: `M${E.x} ${ey + 98} H${BUS_NEG}`, stroke: '#343a40', 'stroke-width': 5}, wires);
+      el('circle', {cx: BUS_POS, cy: ey + 86, r: 5, fill: '#c92a2a'}, wires);
+      el('circle', {cx: BUS_NEG, cy: ey + 98, r: 5, fill: '#343a40'}, wires);
+
+      // ESC body
+      const g = el('g', {}, top);
+      el('rect', {x: E.x, y: ey, width: E.w, height: E.h, rx: 8, fill: '#25262b', stroke: color, 'stroke-width': 2}, g);
+      el('text', {x: E.x + 12, y: ey + 20, 'font-size': 12, 'font-weight': 700, fill: '#fff'}, g, `ESC ${i + 1} · SimonK 30A`);
+      [['white', 28, '#f8f9fa'], ['black', 48, '#adb5bd'], ['red', 68, '#ff8787'], ['BAT+', 86, '#ff8787'], ['BAT−', 98, '#adb5bd']].forEach(([t, dy, f]) =>
+        el('text', {x: E.x + 6, y: ey + dy + 3, 'font-size': 8, fill: f}, g, t));
+      el('rect', {x: E.x + 40, y: ey + 34, width: E.w - 52, height: 14, rx: 7, fill: '#373a40'}, g);
+      const bar = el('rect', {x: E.x + 40, y: ey + 34, width: 0, height: 14, rx: 7, fill: color}, g);
+      const label = el('text', {x: E.x + 40, y: ey + 68, 'font-size': 12, fill: '#ced4da'}, g, '0% · 1000 µs');
+      el('text', {x: E.x + 40, y: ey + 92, 'font-size': 9, fill: i === 0 ? '#ff8787' : '#868e96'}, g,
+        i === 0 ? 'red +5V BEC → ESP VIN' : 'red +5V: not connected');
+
+      // Motor phase wires + motor
+      ['#868e96', '#adb5bd', '#ced4da'].forEach((c, k) =>
+        el('line', {x1: E.x + E.w, y1: cy - 12 + k * 12, x2: MOTOR_X - 34, y2: cy - 12 + k * 12, stroke: c, 'stroke-width': 3}, wires));
+      ['A', 'B', 'C'].forEach((t, k) =>
+        el('text', {x: E.x + E.w + 10, y: cy - 15 + k * 12, 'font-size': 8, fill: '#868e96'}, top, t));
+      el('circle', {cx: MOTOR_X, cy, r: 32, fill: '#343a40', stroke: color, 'stroke-width': 3}, top);
+      const prop = el('g', {}, top);
+      el('ellipse', {cx: MOTOR_X, cy, rx: 46, ry: 6, fill: color, opacity: .85}, prop);
+      el('circle', {cx: MOTOR_X, cy, r: 7, fill: '#f1f3f5'}, top);
+      el('text', {x: MOTOR_X, y: ey + E.h + 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#adb5bd'}, top, `M${i + 1}`);
+
+      motorAngle[i] = motorAngle[i] || 0;
+      dyn.push({sig, bar, label, prop, cy});
+    });
+    built = true;
+  }
+
+  function updateDiagram() {
+    if (!built) return;
+    state.channels.forEach((c, i) => {
+      const d = dyn[i];
+      const pct = pctOf(c.us);
+      d.bar.setAttribute('width', (E.w - 52) * pct / 100);
+      d.label.textContent = `${pct}% · ${c.us} µs`;
+      d.sig.classList.toggle('flow', state.armed);
+      d.sig.style.setProperty('--speed', `${Math.max(.15, 1.2 - pct / 100)}s`);
+      d.sig.setAttribute('opacity', state.armed ? 1 : .55);
+    });
+  }
+
+  let lastFrame = performance.now();
+  function animate(now) {
+    const dt = (now - lastFrame) / 1000;
+    lastFrame = now;
+    if (built && state) {
+      state.channels.forEach((c, i) => {
+        const pct = pctOf(c.us);
+        motorAngle[i] = (motorAngle[i] + dt * pct * 14) % 360;
+        dyn[i].prop.setAttribute('transform', `rotate(${motorAngle[i]} ${MOTOR_X} ${dyn[i].cy})`);
+      });
+    }
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
