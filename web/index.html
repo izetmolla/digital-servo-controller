@@ -28,6 +28,8 @@
   .pill.armed { background: var(--bad); color: #fff; animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .6; } }
   .actions { display: flex; gap: 8px; }
+  .navlink { font-size: 13px; font-weight: 600; color: var(--text); text-decoration: none; padding: 4px 10px; border-radius: 99px; border: 1px solid #3b4553; background: #1d232c; white-space: nowrap; }
+  .navlink:hover { border-color: #4dabf7; }
   button {
     font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 10px 18px; cursor: pointer;
     color: #fff; background: #364152; touch-action: manipulation; user-select: none; -webkit-user-select: none;
@@ -52,6 +54,15 @@
   .ch .val b { color: var(--text); font-size: 17px; }
   .ch .ctl { grid-column: 1 / -1; display: grid; grid-template-columns: 44px 1fr 44px; gap: 10px; align-items: center; }
   .ch .ctl button { height: 44px; padding: 0; font-size: 22px; line-height: 1; background: #2a313b; }
+  .ch .opts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+  .ch .opts button { font-size: 13px; padding: 7px 12px; border-radius: 9px; background: #2a313b; color: var(--muted); }
+  .ch .opts button[aria-pressed=true] { background: var(--c); color: #111; }
+  .ch .opts button[aria-pressed=true]:disabled { opacity: .8; }
+  .seg { display: flex; gap: 2px; }
+  .seg button:first-child { border-radius: 9px 0 0 9px; }
+  .seg button:last-child { border-radius: 0 9px 9px 0; }
+  .ch .opts .link { margin-left: auto; }
+  .ch.is-linked { box-shadow: inset 3px 0 0 var(--c); padding-left: 10px; }
   .ch.master { background: #1d232c; margin: 0 -16px 4px; padding: 10px 16px; border-radius: 10px; border: 0; }
 
   input[type=range] {
@@ -116,6 +127,7 @@
     DRONE-ESP
     <span id="conn" class="pill">connecting…</span>
     <span id="armState" class="pill">DISARMED</span>
+    <a id="wifiLink" class="navlink" href="/wifi">Wi-Fi settings</a>
   </div>
   <div class="actions">
     <button id="arm" disabled>ARM</button>
@@ -136,6 +148,10 @@
       </div>
     </div>
     <div id="channels"></div>
+    <p class="hint">
+      <b>Link</b> two or more motors and changing the speed of one sets all linked motors to that speed.
+      <b>CW / CCW</b> is saved on the ESP while disarmed. It records the rotation; to reverse the actual motor, swap any two of its three wires.
+    </p>
     <p class="hint">
       Disarmed means every ESC gets 1000&nbsp;µs (motor off). The ESP cuts all motors if this page
       stops talking to it for <span id="fsMs">1000</span>&nbsp;ms. Space bar = STOP. <b class="warn">Props off while testing.</b>
@@ -218,6 +234,7 @@
   let state = null;
   let lastOk = 0;
   let inflight = false;
+  const settings = [];            // queued rotation / link requests
   const pending = new Map();      // channel ("0".."n" | "all") -> us
   const touchedAt = new Map();    // slider id -> last user input time
   const motorAngle = [];
@@ -229,6 +246,12 @@
     channels: [{label: 'D1', gpio: 5, us: 1000}, {label: 'D2', gpio: 4, us: 1000},
                {label: 'D5', gpio: 14, us: 1000}, {label: 'D6', gpio: 12, us: 1000}],
   };
+  try {
+    JSON.parse(localStorage.getItem('droneRotation') || '[]').forEach((v, i) => {
+      if (demoState.channels[i]) demoState.channels[i].ccw = !!v;
+    });
+  } catch (e) { /* storage unavailable */ }
+  demoState.channels.forEach((c) => { c.ccw = !!c.ccw; c.linked = false; });
   function demoApi(path) {
     const url = new URL(path, 'http://x');
     const q = url.searchParams;
@@ -242,7 +265,14 @@
       if (!s.armed) throw new Error('Disarmed: arm first');
       const us = Math.min(s.maxUs, Math.max(s.minUs, +q.get('us')));
       const ch = q.get('ch');
-      s.channels.forEach((c, i) => { if (ch === 'all' || +ch === i) c.us = us; });
+      const group = ch !== 'all' && s.channels[+ch].linked;
+      s.channels.forEach((c, i) => { if (ch === 'all' || +ch === i || (group && c.linked)) c.us = us; });
+    } else if (url.pathname === '/api/rotation') {
+      if (s.armed) throw new Error('Disarm before changing rotation');
+      s.channels[+q.get('ch')].ccw = q.get('dir') === 'ccw';
+      try { localStorage.setItem('droneRotation', JSON.stringify(s.channels.map((c) => c.ccw))); } catch (e) { /* ignore */ }
+    } else if (url.pathname === '/api/link') {
+      s.channels[+q.get('ch')].linked = q.get('on') === '1';
     }
     return Promise.resolve(JSON.parse(JSON.stringify(s)));
   }
@@ -263,7 +293,9 @@
   async function tick() {
     if (inflight) return;
     let path = null;
-    if (pending.size) {
+    if (settings.length) {
+      path = settings.shift();
+    } else if (pending.size) {
       const [ch, us] = pending.entries().next().value;
       pending.delete(ch);
       path = `/api/set?ch=${ch}&us=${us}`;
@@ -299,7 +331,8 @@
   function setConn(ok, msg) {
     const el = $('#conn');
     if (DEMO) { el.textContent = 'DEMO (not connected to ESP)'; el.className = 'pill'; return; }
-    el.textContent = ok ? `connected · ${state ? state.clients : '?'} device(s)` : `offline · ${msg || ''}`;
+    const where = state && state.lan && location.hostname !== '192.168.4.1' ? `connected · ${location.hostname}` : `connected · ${state ? state.clients : '?'} device(s)`;
+    el.textContent = ok ? where : `offline · ${msg || ''}`;
     el.className = 'pill ' + (ok ? 'ok' : 'bad');
   }
 
@@ -329,7 +362,16 @@
       state.channels.forEach((_, i) => { touchedAt.set(`s${i}`, Date.now()); showSlider(`s${i}`, pct); });
     } else {
       pending.delete('all');
-      pending.set(id.slice(1), usOf(pct));
+      const i = +id.slice(1);
+      if (state.channels[i].linked) {
+        state.channels.forEach((c, j) => {
+          if (!c.linked) return;
+          pending.delete(String(j));
+          touchedAt.set(`s${j}`, Date.now());
+          showSlider(`s${j}`, pct);
+        });
+      }
+      pending.set(String(i), usOf(pct));
     }
   }
 
@@ -340,6 +382,7 @@
       const color = COLORS[i % COLORS.length];
       const row = document.createElement('div');
       row.className = 'ch';
+      row.id = `row${i}`;
       row.style.setProperty('--c', color);
       row.innerHTML = `
         <div class="name"><span class="dot" style="background:${color}"></span>
@@ -349,6 +392,13 @@
           <button data-step="-5" data-target="s${i}" aria-label="Motor ${i + 1} -5%">−</button>
           <input id="s${i}" type="range" min="0" max="100" step="1" value="0">
           <button data-step="5" data-target="s${i}" aria-label="Motor ${i + 1} +5%">+</button>
+        </div>
+        <div class="opts">
+          <div class="seg" role="group" aria-label="Motor ${i + 1} rotation">
+            <button data-rot="cw" data-ch="${i}" aria-pressed="false">↻ CW</button>
+            <button data-rot="ccw" data-ch="${i}" aria-pressed="false">↺ CCW</button>
+          </div>
+          <button class="link" data-link="${i}" aria-pressed="false">Link</button>
         </div>`;
       wrap.appendChild(row);
     });
@@ -371,6 +421,17 @@
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-step]');
     if (b) userSet(b.dataset.target, +$('#' + b.dataset.target).value + +b.dataset.step);
+    const rot = e.target.closest('button[data-rot]');
+    if (rot && state && !state.armed && rot.getAttribute('aria-pressed') !== 'true') {
+      settings.push(`/api/rotation?ch=${rot.dataset.ch}&dir=${rot.dataset.rot}`);
+    }
+    const link = e.target.closest('button[data-link]');
+    if (link && state) {
+      const i = +link.dataset.link;
+      const on = link.getAttribute('aria-pressed') !== 'true';
+      link.setAttribute('aria-pressed', String(on));
+      settings.push(`/api/link?ch=${i}&on=${on ? 1 : 0}`);
+    }
   });
 
   $('#arm').addEventListener('click', () => {
@@ -380,6 +441,10 @@
     }
   });
   $('#stop').addEventListener('click', () => command('/api/stop'));
+  if (DEMO) $('#wifiLink').href = location.protocol === 'file:' ? 'wifi.html' : '/wifi.html?demo';
+  $('#wifiLink').addEventListener('click', (e) => {
+    if (state && state.armed) { e.preventDefault(); alert('Disarm the motors before opening Wi-Fi settings.'); }
+  });
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); command('/api/stop'); }
   });
@@ -397,13 +462,27 @@
     armState.textContent = s.armed ? 'ARMED' : `DISARMED${s.reason ? ' · ' + s.reason : ''}`;
     armState.className = 'pill' + (s.armed ? ' armed' : '');
 
-    document.querySelectorAll('.ch input, .ch button').forEach((c) => (c.disabled = !s.armed));
+    document.querySelectorAll('.ch .ctl input, .ch .ctl button').forEach((c) => (c.disabled = !s.armed));
+    s.channels.forEach((c, i) => {
+      const row = $(`#row${i}`);
+      row.classList.toggle('is-linked', !!c.linked);
+      row.querySelectorAll('[data-rot]').forEach((b) => {
+        b.disabled = s.armed;
+        b.setAttribute('aria-pressed', String((b.dataset.rot === 'ccw') === !!c.ccw));
+      });
+      const link = row.querySelector('[data-link]');
+      if (!settings.some((p) => p.startsWith(`/api/link?ch=${i}&`))) {
+        link.setAttribute('aria-pressed', String(!!c.linked));
+        link.textContent = c.linked ? 'Linked' : 'Link';
+      }
+    });
     if (!s.armed) {
       resetSliders();
     } else {
       const pcts = s.channels.map((c) => pctOf(c.us));
       s.channels.forEach((c, i) => {
-        if (!recentlyTouched(`s${i}`) && !pending.has(String(i)) && !pending.has('all')) showSlider(`s${i}`, pcts[i]);
+        const groupPending = c.linked && s.channels.some((o, j) => o.linked && pending.has(String(j)));
+        if (!recentlyTouched(`s${i}`) && !pending.has(String(i)) && !groupPending && !pending.has('all')) showSlider(`s${i}`, pcts[i]);
       });
       if (!recentlyTouched('master') && pcts.every((p) => p === pcts[0])) showSlider('master', pcts[0]);
     }
@@ -571,10 +650,10 @@
       const prop = el('g', {}, top);
       el('ellipse', {cx: MOTOR_X, cy, rx: 46, ry: 6, fill: color, opacity: .85}, prop);
       el('circle', {cx: MOTOR_X, cy, r: 7, fill: '#f1f3f5'}, top);
-      el('text', {x: MOTOR_X, y: ey + E.h + 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#adb5bd'}, top, `M${i + 1}`);
+      const name = el('text', {x: MOTOR_X, y: ey + E.h + 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#adb5bd'}, top, `M${i + 1}`);
 
       motorAngle[i] = motorAngle[i] || 0;
-      dyn.push({sig, bar, label, prop, cy});
+      dyn.push({sig, bar, label, prop, cy, name});
     });
     built = true;
   }
@@ -586,6 +665,7 @@
       const pct = pctOf(c.us);
       d.bar.setAttribute('width', (E.w - 52) * pct / 100);
       d.label.textContent = `${pct}% · ${c.us} µs`;
+      d.name.textContent = `M${i + 1} ${c.ccw ? '↺ CCW' : '↻ CW'}${c.linked ? ' · linked' : ''}`;
       d.sig.classList.toggle('flow', state.armed);
       d.sig.style.setProperty('--speed', `${Math.max(.15, 1.2 - pct / 100)}s`);
       d.sig.setAttribute('opacity', state.armed ? 1 : .55);
@@ -599,7 +679,7 @@
     if (built && state) {
       state.channels.forEach((c, i) => {
         const pct = pctOf(c.us);
-        motorAngle[i] = (motorAngle[i] + dt * pct * 14) % 360;
+        motorAngle[i] = (motorAngle[i] + (c.ccw ? -1 : 1) * dt * pct * 14) % 360;
         dyn[i].prop.setAttribute('transform', `rotate(${motorAngle[i]} ${MOTOR_X} ${dyn[i].cy})`);
       });
     }

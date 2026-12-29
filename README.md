@@ -7,7 +7,10 @@ Control the speed of up to four brushless motors from your phone. An ESP8266 (No
 ## Features
 
 - Wi-Fi hotspot `DRONE-ESP`; the UI is at `http://192.168.4.1`
+- Wi-Fi settings page (`/wifi`) to join your home network with DHCP or a static IP
 - Per-motor and "all motors" throttle sliders with −/+ 5 % buttons
+- CW / CCW rotation setting per motor, saved on the ESP
+- Link motors so that changing the speed of one changes all linked motors
 - Live wiring diagram of the NodeMCU pins, ESCs, battery and motors
 - Safety: every motor starts at 0 %, an ARM step is required, a big STOP button, and an automatic cut-off if the phone stops responding for 1 s or disconnects
 
@@ -68,11 +71,10 @@ If the port isn't `/dev/cu.usbserial-10`, update `upload_port` and `monitor_port
 ### 3. Flash the firmware and the web UI
 
 ```bash
-pio run -t upload     # firmware (src/main.cpp)
-pio run -t uploadfs   # web UI (data/index.html) to LittleFS
+pio run -t upload
 ```
 
-Both are needed the first time. After that, run `upload` when you change the firmware and `uploadfs` when you change the UI.
+The web pages in `web/` are built into the firmware, so this one command updates both.
 
 ### 4. Check the serial log (optional)
 
@@ -95,9 +97,20 @@ Hotspot "DRONE-ESP" (password "drone1234") -> http://192.168.4.1/
 4. Open **http://192.168.4.1** in the browser.
 5. Tap **ARM** and confirm. All motors start at 0 %.
 6. Use the **All motors** slider or the per-motor sliders and −/+ buttons to set the speed.
-7. Tap **STOP** (or press the space bar on a computer) to cut every motor immediately.
+7. Tap **Link** on two or more motors to control them together. Changing the speed of any linked motor sets all of them to that speed. Links reset when the ESP restarts.
+8. While disarmed, choose **CW** or **CCW** for each motor. This is saved on the ESP and shown in the diagram. To reverse the actual motor, swap any two of its three wires.
+9. Tap **STOP** (or press the space bar on a computer) to cut every motor immediately.
 
 Motors also stop automatically if you close the page, lock the phone, or leave the hotspot.
+
+### Using your home Wi-Fi
+
+1. Open **Wi-Fi settings** from the motor control page, or go to `/wifi`.
+2. Pick your 2.4 GHz network and enter its password. Settings are saved only after the ESP connects.
+3. Tap **Keep this IP as static** to fix the address, or choose **Static IP** and enter your own.
+4. Switch your device to that Wi-Fi and open the address shown.
+
+The `DRONE-ESP` hotspot stays available as a fallback. Anyone on the joined network can reach the controller.
 
 ## Configuration
 
@@ -119,17 +132,26 @@ The UI uses these endpoints; you can call them from your own scripts too. Every 
 |---|---|
 | `GET /api/state` | Current state as JSON |
 | `GET /api/arm?on=1` / `?on=0` | Arm / disarm (both reset all motors to 0 %) |
-| `GET /api/set?ch=0&us=1500` | Set one channel (0-based) to a pulse width |
+| `GET /api/set?ch=0&us=1500` | Set one channel (0-based) to a pulse width; if it is linked, every linked channel follows |
 | `GET /api/set?ch=all&us=1200` | Set every channel |
+| `GET /api/rotation?ch=0&dir=ccw` | Save a motor's rotation label (`cw` or `ccw`); only while disarmed |
+| `GET /api/link?ch=0&on=1` / `&on=0` | Add / remove a motor from the linked group |
+| `GET /api/wifi` | Home Wi-Fi status and saved settings (password is never returned) |
+| `POST /api/wifi/scan` / `GET /api/wifi/scan` | Start a scan / read scan results |
+| `POST /api/wifi/connect` | Join a network (`ssid`, `password`, `static=1`, `ip`, `gateway`, `subnet`, `dns`) |
+| `POST /api/wifi/forget` | Forget the saved network |
 | `GET /api/stop` | Disarm and cut every motor |
 
 ## Project structure
 
 ```
 drone/
-├── platformio.ini     # board, port and filesystem settings
-├── src/main.cpp       # firmware: hotspot, web server, ESC control, failsafe
-└── data/index.html    # web UI, uploaded to LittleFS
+├── platformio.ini     # board and port settings
+├── src/main.cpp       # firmware: Wi-Fi, web server, ESC control, failsafe
+├── tools/embed_web.py # builds the web pages into the firmware
+└── web/
+    ├── index.html     # motor control page
+    └── wifi.html      # Wi-Fi settings page
 ```
 
 ## Troubleshooting
@@ -137,7 +159,6 @@ drone/
 | Problem | Fix |
 |---|---|
 | `Bad CPU type in executable` while building | Install Rosetta 2 (see Setup, step 1) |
-| Page says "UI missing" | Run `pio run -t uploadfs` |
 | Upload fails or can't find the port | Check the cable (it must carry data), run `pio device list`, and update the port in `platformio.ini` |
 | ESCs beep but the motors don't spin | Tap ARM first. Check that the black wire goes to GND and the white wire to the right pin. |
 | A motor spins the wrong way | Swap any two of its three motor wires |
