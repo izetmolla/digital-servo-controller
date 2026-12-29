@@ -48,7 +48,7 @@
 
   .ch { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
   #channels .ch:first-child { border-top: 0; }
-  .ch .name { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+  .ch .name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
   .ch .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
   .ch .val { font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; white-space: nowrap; }
   .ch .val b { color: var(--text); font-size: 17px; }
@@ -61,7 +61,23 @@
   .seg { display: flex; gap: 2px; }
   .seg button:first-child { border-radius: 9px 0 0 9px; }
   .seg button:last-child { border-radius: 0 9px 9px 0; }
-  .ch .opts .link { margin-left: auto; }
+  .ch .opts .pair { margin-left: auto; display: flex; gap: 6px; }
+  .rotgrp { display: flex; align-items: center; gap: 6px; }
+  .ch .opts .test { color: var(--text); }
+  .ch .opts .optlabel { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .ch .note { grid-column: 1 / -1; margin-top: 6px; padding: 8px 10px; border-radius: 9px; background: #12161b; border: 1px solid var(--line); font-size: 13px; color: #c3cad4; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ch .note[hidden] { display: none; }
+  .ch .note button { font-size: 12px; padding: 5px 10px; border-radius: 8px; background: #2a313b; }
+  .ch .note .yes { background: #1f3a26; color: #8ce99a; }
+  .ch .note .no { background: #43191b; color: #ffa8a8; }
+  .keep { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: 8px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #12161b; }
+  .keep.on { border-color: #8a6516; background: #2b2210; }
+  .keep b { display: block; font-size: 14px; }
+  .keep small { color: var(--muted); font-size: 12px; }
+  .keep.on small { color: #ffe066; }
+  .keep button { flex: none; min-width: 64px; padding: 8px 12px; font-size: 13px; background: #2a313b; }
+  .keep.on button { background: var(--warn); color: #111; }
+  .pill.warn { background: #3d2e10; color: #ffd43b; }
   .ch.is-linked { box-shadow: inset 3px 0 0 var(--c); padding-left: 10px; }
   .ch.master { background: #1d232c; margin: 0 -16px 4px; padding: 10px 16px; border-radius: 10px; border: 0; }
 
@@ -147,13 +163,18 @@
         <button data-step="5" data-target="master" disabled aria-label="All motors +5%">+</button>
       </div>
     </div>
+    <div id="keep" class="keep">
+      <div><b>Keep running</b><small id="keepText">Lets the motors keep spinning if you lock the phone or close this page.</small></div>
+      <button id="keepBtn" type="button" aria-label="Keep running" aria-pressed="false" disabled>Off</button>
+    </div>
     <div id="channels"></div>
     <p class="hint">
       <b>Link</b> two or more motors and changing the speed of one sets all linked motors to that speed.
-      <b>CW / CCW</b> is saved on the ESP while disarmed. It records the rotation; to reverse the actual motor, swap any two of its three wires.
+      <b>Test</b> spins one motor at 10&nbsp;% for 1&nbsp;second while armed and idle, so you can see whether its ESC and motor work.
+      <b>Label</b> (CW / CCW) only records the direction on the ESP and in the diagram. These ESCs can't be reversed by software; swap any two of a motor's three wires to reverse it.
     </p>
     <p class="hint">
-      Disarmed means every ESC gets 1000&nbsp;µs (motor off). The ESP cuts all motors if this page
+      Disarmed means every ESC gets 1000&nbsp;µs (motor off). Unless Keep running is on, the ESP cuts all motors if this page
       stops talking to it for <span id="fsMs">1000</span>&nbsp;ms. Space bar = STOP. <b class="warn">Props off while testing.</b>
     </p>
   </section>
@@ -239,10 +260,13 @@
   const touchedAt = new Map();    // slider id -> last user input time
   const motorAngle = [];
   let built = false;
+  const checks = [];              // per motor: 'ask' | 'ok' | 'bad'
+  let seenTests = null;
+  let testQueued = false;
 
   // ---------- API ----------
   const demoState = {
-    armed: false, reason: 'demo mode', minUs: 1000, maxUs: 2000, failsafeMs: 1000, clients: 1,
+    armed: false, reason: 'demo mode', keepRunning: false, testing: -1, testsDone: 0, lastTested: -1, minUs: 1000, maxUs: 2000, failsafeMs: 1000, clients: 1,
     channels: [{label: 'D1', gpio: 5, us: 1000}, {label: 'D2', gpio: 4, us: 1000},
                {label: 'D5', gpio: 14, us: 1000}, {label: 'D6', gpio: 12, us: 1000}],
   };
@@ -252,10 +276,19 @@
     });
   } catch (e) { /* storage unavailable */ }
   demoState.channels.forEach((c) => { c.ccw = !!c.ccw; c.linked = false; });
+  let demoTestEnd = 0;
   function demoApi(path) {
     const url = new URL(path, 'http://x');
     const q = url.searchParams;
     const s = demoState;
+    if (s.testing >= 0 && Date.now() >= demoTestEnd) {
+      s.channels[s.testing].us = s.minUs; s.lastTested = s.testing; s.testsDone++; s.testing = -1;
+    }
+    if (url.pathname === '/api/arm' || url.pathname === '/api/stop') { s.testing = -1; s.keepRunning = false; }
+    if (url.pathname === '/api/keep') {
+      if (!s.armed) throw new Error('Disarmed: arm first');
+      s.keepRunning = q.get('on') === '1';
+    }
     if (url.pathname === '/api/arm') {
       s.armed = q.get('on') === '1'; s.reason = s.armed ? '' : 'user';
       s.channels.forEach((c) => (c.us = s.minUs));
@@ -271,6 +304,10 @@
       if (s.armed) throw new Error('Disarm before changing rotation');
       s.channels[+q.get('ch')].ccw = q.get('dir') === 'ccw';
       try { localStorage.setItem('droneRotation', JSON.stringify(s.channels.map((c) => c.ccw))); } catch (e) { /* ignore */ }
+    } else if (url.pathname === '/api/test') {
+      if (!s.armed) throw new Error('Disarmed: arm first');
+      if (s.testing >= 0 || s.channels.some((c) => c.us !== s.minUs)) throw new Error('Set all motors to 0 % before testing');
+      s.testing = +q.get('ch'); s.channels[s.testing].us = 1100; demoTestEnd = Date.now() + 1000;
     } else if (url.pathname === '/api/link') {
       s.channels[+q.get('ch')].linked = q.get('on') === '1';
     }
@@ -305,10 +342,13 @@
     if (!path) return;
     inflight = true;
     try {
-      render(await api(path));
+      const next = await api(path);
+      if (path.startsWith('/api/test')) testQueued = false;
+      render(next);
       lastOk = Date.now();
       setConn(true);
     } catch (e) {
+      if (path.startsWith('/api/test')) testQueued = false;
       setConn(false, e.name === 'AbortError' ? 'no response' : e.message);
     } finally {
       inflight = false;
@@ -318,6 +358,8 @@
 
   async function command(path) {
     pending.clear();
+    for (let i = settings.length - 1; i >= 0; i--) if (/^\/api\/(test|keep)/.test(settings[i])) settings.splice(i, 1);
+    testQueued = false;
     if (state) resetSliders();
     try { render(await api(path)); lastOk = Date.now(); setConn(true); }
     catch (e) { setConn(false, e.message); }
@@ -352,7 +394,7 @@
   }
 
   function userSet(id, pct) {
-    if (!state || !state.armed) return;
+    if (!state || !state.armed || testQueued || state.testing >= 0) return;
     pct = Math.max(0, Math.min(100, Math.round(pct)));
     touchedAt.set(id, Date.now());
     showSlider(id, pct);
@@ -386,7 +428,7 @@
       row.style.setProperty('--c', color);
       row.innerHTML = `
         <div class="name"><span class="dot" style="background:${color}"></span>
-          Motor ${i + 1} <span class="pill">${c.label} · GPIO${c.gpio}</span></div>
+          Motor ${i + 1} <span class="pill">${c.label} · GPIO${c.gpio}</span><span class="pill check" hidden></span></div>
         <div class="val" id="val${i}"></div>
         <div class="ctl">
           <button data-step="-5" data-target="s${i}" aria-label="Motor ${i + 1} -5%">−</button>
@@ -394,12 +436,18 @@
           <button data-step="5" data-target="s${i}" aria-label="Motor ${i + 1} +5%">+</button>
         </div>
         <div class="opts">
-          <div class="seg" role="group" aria-label="Motor ${i + 1} rotation">
+          <div class="rotgrp"><span class="optlabel">Label</span>
+          <div class="seg" role="group" aria-label="Motor ${i + 1} rotation label" title="Label only. Swap two motor wires to reverse the motor.">
             <button data-rot="cw" data-ch="${i}" aria-pressed="false">↻ CW</button>
             <button data-rot="ccw" data-ch="${i}" aria-pressed="false">↺ CCW</button>
+          </div></div>
+          <div class="pair">
+            <button class="link" data-link="${i}" aria-pressed="false">Link</button>
+            <button class="test" data-test="${i}" aria-label="Test motor ${i + 1}">Test</button>
           </div>
-          <button class="link" data-link="${i}" aria-pressed="false">Link</button>
-        </div>`;
+        </div>
+        <div class="note rotnote" hidden></div>
+        <div class="note testnote" hidden></div>`;
       wrap.appendChild(row);
     });
 
@@ -424,6 +472,25 @@
     const rot = e.target.closest('button[data-rot]');
     if (rot && state && !state.armed && rot.getAttribute('aria-pressed') !== 'true') {
       settings.push(`/api/rotation?ch=${rot.dataset.ch}&dir=${rot.dataset.rot}`);
+      const i = +rot.dataset.ch;
+      const note = $(`#row${i} .rotnote`);
+      note.innerHTML = `<span>Label set to <b>${rot.dataset.rot.toUpperCase()}</b>. The motor itself keeps its direction until you swap any two of motor ${i + 1}'s three wires.</span><button data-dismiss>OK</button>`;
+      note.hidden = false;
+    }
+    const dismiss = e.target.closest('button[data-dismiss]');
+    if (dismiss) dismiss.closest('.note').hidden = true;
+    const test = e.target.closest('button[data-test]');
+    if (test && state && state.armed && !testQueued && state.testing < 0 && !pending.size) {
+      const i = +test.dataset.test;
+      checks[i] = null;
+      testQueued = true;
+      settings.push(`/api/test?ch=${i}`);
+      render(state);
+    }
+    const answer = e.target.closest('button[data-check]');
+    if (answer) {
+      checks[+answer.dataset.ch] = answer.dataset.check;
+      render(state);
     }
     const link = e.target.closest('button[data-link]');
     if (link && state) {
@@ -439,6 +506,12 @@
     if (confirm('Arm motors?\n\nPROPELLERS OFF and the drone secured. Motors will respond to the sliders.')) {
       command('/api/arm?on=1');
     }
+  });
+  $('#keepBtn').addEventListener('click', () => {
+    if (!state || !state.armed) return;
+    const on = !state.keepRunning;
+    if (on && !confirm('Keep the motors running?\n\nThey will keep spinning if you lock the phone, close this page or lose Wi-Fi. You must come back and press STOP to turn them off.')) return;
+    settings.push(`/api/keep?on=${on ? 1 : 0}`);
   });
   $('#stop').addEventListener('click', () => command('/api/stop'));
   if (DEMO) $('#wifiLink').href = location.protocol === 'file:' ? 'wifi.html' : '/wifi.html?demo';
@@ -462,7 +535,20 @@
     armState.textContent = s.armed ? 'ARMED' : `DISARMED${s.reason ? ' · ' + s.reason : ''}`;
     armState.className = 'pill' + (s.armed ? ' armed' : '');
 
-    document.querySelectorAll('.ch .ctl input, .ch .ctl button').forEach((c) => (c.disabled = !s.armed));
+    const keep = !!s.keepRunning;
+    $('#keep').classList.toggle('on', keep);
+    $('#keepBtn').disabled = !s.armed;
+    $('#keepBtn').textContent = keep ? 'On' : 'Off';
+    $('#keepBtn').setAttribute('aria-pressed', String(keep));
+    $('#keepText').textContent = keep
+      ? 'Failsafe is off. Motors keep spinning until you press STOP.'
+      : s.armed ? 'Lets the motors keep spinning if you lock the phone or close this page.' : 'Arm the motors to turn this on.';
+
+    if (seenTests !== null && s.testsDone > seenTests && s.lastTested >= 0) checks[s.lastTested] = 'ask';
+    seenTests = s.testsDone;
+    const testing = testQueued || s.testing >= 0;
+    const idle = s.channels.every((c) => c.us === s.minUs) && !pending.size;
+    document.querySelectorAll('.ch .ctl input, .ch .ctl button').forEach((c) => (c.disabled = !s.armed || testing));
     s.channels.forEach((c, i) => {
       const row = $(`#row${i}`);
       row.classList.toggle('is-linked', !!c.linked);
@@ -470,6 +556,24 @@
         b.disabled = s.armed;
         b.setAttribute('aria-pressed', String((b.dataset.rot === 'ccw') === !!c.ccw));
       });
+      const test = row.querySelector('[data-test]');
+      test.disabled = !s.armed || testing || !idle;
+      test.textContent = s.testing === i ? 'Testing…' : 'Test';
+      test.title = !s.armed ? 'Arm the motors to run a test' : !idle && !testing ? 'Set all motors to 0 % to run a test' : 'Spin this motor briefly';
+      const check = row.querySelector('.check');
+      const res = checks[i];
+      check.hidden = res !== 'ok' && res !== 'bad';
+      check.className = 'pill check ' + (res === 'ok' ? 'ok' : 'bad');
+      check.textContent = res === 'ok' ? '✓ Works' : '✕ Check';
+      const tn = row.querySelector('.testnote');
+      const mode = s.testing === i ? 'run' : res === 'ask' ? 'ask' : res === 'bad' ? 'bad' : '';
+      if (tn.dataset.mode !== mode) {
+        tn.dataset.mode = mode;
+        tn.hidden = !mode;
+        tn.innerHTML = mode === 'run' ? `<span>Spinning motor ${i + 1}… watch or listen for it.</span>`
+          : mode === 'ask' ? `<span>Did motor ${i + 1} spin?</span><button class="yes" data-check="ok" data-ch="${i}">Yes</button><button class="no" data-check="bad" data-ch="${i}">No</button>`
+          : mode === 'bad' ? `<span>Check ESC ${i + 1}'s battery power, its signal wire on ${c.label}, the shared GND and the three motor wires.</span>` : '';
+      }
       const link = row.querySelector('[data-link]');
       if (!settings.some((p) => p.startsWith(`/api/link?ch=${i}&`))) {
         link.setAttribute('aria-pressed', String(!!c.linked));

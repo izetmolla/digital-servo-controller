@@ -16,6 +16,9 @@ constexpr int kEscMinUs = 1000;  // 0 % throttle: the default for every motor
 constexpr int kEscMaxUs = 2000;  // 100 % throttle
 // Motors are cut if the UI stops sending requests for this long.
 constexpr uint32_t kFailsafeMs = 1000;
+// Short, slow spin of a single motor so the user can confirm it works.
+constexpr int kTestUs = 1100;  // 10 %
+constexpr uint32_t kTestMs = 1000;
 
 struct Channel {
   const char *label;
@@ -45,6 +48,12 @@ struct Config {
   uint8_t ccw[kNumChannels];
 };
 bool armed = false;
+// Opt-in: keep motors running without the UI. Cleared on every disarm.
+bool keepRunning = false;
+int testCh = -1;
+uint32_t testStartMs = 0;
+uint32_t testsDone = 0;
+int lastTested = -1;
 const char *disarmReason = "boot";
 uint32_t lastRequestMs = 0;
 volatile bool clientDropped = false;
@@ -89,6 +98,8 @@ bool saveConfig() {
 
 void disarm(const char *reason) {
   for (size_t ch = 0; ch < kNumChannels; ch++) writeChannel(ch, kEscMinUs);
+  testCh = -1;
+  keepRunning = false;
   if (armed) Serial.printf("DISARMED (%s)\n", reason);
   armed = false;
   disarmReason = reason;
@@ -111,6 +122,14 @@ void sendState(int code = 200) {
   json += WiFi.softAPgetStationNum();
   json += F(",\"lan\":");
   json += WiFi.status() == WL_CONNECTED ? F("true") : F("false");
+  json += F(",\"keepRunning\":");
+  json += keepRunning ? F("true") : F("false");
+  json += F(",\"testing\":");
+  json += testCh;
+  json += F(",\"testsDone\":");
+  json += testsDone;
+  json += F(",\"lastTested\":");
+  json += lastTested;
   json += F(",\"channels\":[");
   for (size_t ch = 0; ch < kNumChannels; ch++) {
     if (ch) json += ',';
@@ -148,6 +167,8 @@ void handleArm() {
   if (server.arg(F("on")) == F("1")) {
     if (wifiBusy()) return sendError(409, F("Wait for Wi-Fi setup to finish"));
     for (size_t ch = 0; ch < kNumChannels; ch++) writeChannel(ch, kEscMinUs);
+    testCh = -1;
+    keepRunning = false;
     armed = true;
     disarmReason = "";
     Serial.println(F("ARMED"));
@@ -175,6 +196,7 @@ int parseChannel(const String &ch) {
 void handleSet() {
   lastRequestMs = millis();
   if (!armed) return sendError(409, F("Disarmed: arm first"));
+  if (testCh >= 0) return sendError(409, F("Wait for the motor test to finish"));
   if (!server.hasArg(F("ch")) || !server.hasArg(F("us"))) {
     return sendError(400, F("Expected ch and us"));
   }
@@ -193,6 +215,32 @@ void handleSet() {
       writeChannel(index, us);
     }
   }
+  sendState();
+}
+
+// /api/keep?on=<0|1>
+void handleKeep() {
+  lastRequestMs = millis();
+  if (!armed) return sendError(409, F("Disarmed: arm first"));
+  keepRunning = server.arg(F("on")) == F("1");
+  Serial.printf("Keep running: %s\n", keepRunning ? "on" : "off");
+  sendState();
+}
+
+// /api/test?ch=<index>
+void handleTest() {
+  lastRequestMs = millis();
+  if (!armed) return sendError(409, F("Disarmed: arm first"));
+  if (testCh >= 0) return sendError(409, F("A motor test is already running"));
+  const int index = parseChannel(server.arg(F("ch")));
+  if (index < 0) return sendError(400, F("Bad channel"));
+  for (size_t i = 0; i < kNumChannels; i++) {
+    if (throttleUs[i] != kEscMinUs) return sendError(409, F("Set all motors to 0 % before testing"));
+  }
+  testCh = index;
+  testStartMs = millis();
+  writeChannel(index, kTestUs);
+  Serial.printf("Testing motor %d\n", index + 1);
   sendState();
 }
 
@@ -463,7 +511,7 @@ void updateWifi() {
     }
     case StaState::Connected:
       if (WiFi.status() != WL_CONNECTED) {
-        if (armed) disarm("Wi-Fi connection lost");
+        if (armed && !keepRunning) disarm("Wi-Fi connection lost");
         staState = StaState::Connecting;
         staSinceMs = now;
       }
@@ -699,6 +747,8 @@ void setup() {
   server.on(F("/api/stop"), handleStop);
   server.on(F("/api/rotation"), handleRotation);
   server.on(F("/api/link"), handleLink);
+  server.on(F("/api/test"), handleTest);
+  server.on(F("/api/keep"), handleKeep);
   server.on(F("/api/wifi"), HTTP_GET, sendWifi);
   server.on(F("/api/wifi/scan"), handleScan);
   server.on(F("/api/wifi/connect"), HTTP_POST, handleWifiConnect);
@@ -715,7 +765,13 @@ void loop() {
 
   if (clientDropped) {
     clientDropped = false;
-    if (armed) disarm("client disconnected");
+    if (armed && !keepRunning) disarm("client disconnected");
   }
-  if (armed && millis() - lastRequestMs > kFailsafeMs) disarm("failsafe: no signal from UI");
+  if (armed && !keepRunning && millis() - lastRequestMs > kFailsafeMs) disarm("failsafe: no signal from UI");
+  if (testCh >= 0 && millis() - testStartMs >= kTestMs) {
+    writeChannel(testCh, kEscMinUs);
+    lastTested = testCh;
+    testsDone++;
+    testCh = -1;
+  }
 }

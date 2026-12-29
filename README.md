@@ -9,7 +9,9 @@ Control the speed of up to four brushless motors from your phone. An ESP8266 (No
 - Wi-Fi hotspot `DRONE-ESP`; the UI is at `http://192.168.4.1`
 - Wi-Fi settings page (`/wifi`) to join your home network with DHCP or a static IP
 - Per-motor and "all motors" throttle sliders with −/+ 5 % buttons
-- CW / CCW rotation setting per motor, saved on the ESP
+- CW / CCW rotation label per motor, saved on the ESP (label only)
+- Optional Keep running mode that leaves motors spinning while the page is closed
+- One-second test spin for a single motor
 - Link motors so that changing the speed of one changes all linked motors
 - Live wiring diagram of the NodeMCU pins, ESCs, battery and motors
 - Safety: every motor starts at 0 %, an ARM step is required, a big STOP button, and an automatic cut-off if the phone stops responding for 1 s or disconnects
@@ -103,6 +105,8 @@ Hotspot "DRONE-ESP" (password "drone1234") -> http://192.168.4.1/
 
 Motors also stop automatically if you close the page, lock the phone, or leave the hotspot.
 
+To leave them spinning, turn on **Keep running** after arming. Reopening the page shows their current speeds, and **STOP** turns them off. Keep running switches off again whenever the motors are disarmed.
+
 ### Using your home Wi-Fi
 
 1. Open **Wi-Fi settings** from the motor control page, or go to `/wifi`.
@@ -140,6 +144,8 @@ The UI uses these endpoints; you can call them from your own scripts too. Every 
 | `POST /api/wifi/scan` / `GET /api/wifi/scan` | Start a scan / read scan results |
 | `POST /api/wifi/connect` | Join a network (`ssid`, `password`, `static=1`, `ip`, `gateway`, `subnet`, `dns`) |
 | `POST /api/wifi/forget` | Forget the saved network |
+| `GET /api/test?ch=0` | Spin one motor at 10 % for 1 s; requires armed and all motors at 0 % |
+| `GET /api/keep?on=1` / `?on=0` | Turn the UI failsafe off / on while armed; resets on disarm |
 | `GET /api/stop` | Disarm and cut every motor |
 
 ## Project structure
