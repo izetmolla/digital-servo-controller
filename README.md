@@ -68,7 +68,7 @@ Plug the NodeMCU in over USB and find its port:
 pio device list
 ```
 
-If the port isn't `/dev/cu.usbserial-10`, update `upload_port` and `monitor_port` in `platformio.ini`.
+PlatformIO picks the connected `/dev/cu.usbserial-*` port automatically. If your board uses a different port name, update `upload_port` and `monitor_port` in `platformio.ini`.
 
 ### 3. Flash the firmware and the web UI
 

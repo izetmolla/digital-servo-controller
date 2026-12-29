@@ -501,10 +501,36 @@
     }
   });
 
-  $('#arm').addEventListener('click', () => {
+  let audio = null;
+  function unlockAudio() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audio = audio || new Ctx();
+    if (audio.state === 'suspended') audio.resume();
+  }
+  function beepArmed() {
+    if (!audio) return;
+    const t0 = audio.currentTime + 0.02;
+    [[880, 0], [1320, 0.16]].forEach(([freq, at]) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'square';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + at);
+      gain.gain.exponentialRampToValueAtTime(0.15, t0 + at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.13);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + 0.14);
+    });
+  }
+
+  $('#arm').addEventListener('click', async () => {
     if (state && state.armed) return command('/api/arm?on=0');
     if (confirm('Arm motors?\n\nPROPELLERS OFF and the drone secured. Motors will respond to the sliders.')) {
-      command('/api/arm?on=1');
+      unlockAudio();
+      await command('/api/arm?on=1');
+      if (state && state.armed) beepArmed();
     }
   });
   $('#keepBtn').addEventListener('click', () => {
